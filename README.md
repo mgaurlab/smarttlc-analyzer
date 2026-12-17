@@ -14,7 +14,7 @@ Open-source TLC plate image analysis in Python. Early development: Linux only fo
 
 ## Works now
 
-Open or drag in an image, zoom and pan, rotate, crop and straighten by four corners, pick a channel, correct illumination, read pixel values, save and reopen projects.
+Open or drag in an image, zoom and pan, rotate, crop and straighten by four corners, pick a channel, correct illumination, adjust a view-only display (neutral, invert, contrast), read pixel values, save and reopen projects.
 The workflow tabs and densitogram panel are placeholders.
 
 ## Roadmap
