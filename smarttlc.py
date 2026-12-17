@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.progress import Progress
 from rich.table import Table
 
-APP_NAME, VERSION = "SmartTLC Analyzer", "0.3.0"
+APP_NAME, VERSION = "SmartTLC Analyzer", "0.3.1"
 PROJECT_EXT = ".tlcproj"
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
 console = Console()
@@ -155,23 +155,31 @@ def applied_mass(lane: dict) -> float | None:
 
 
 def lane_profile(img, lane, origin, front, channel, polarity, baseline):
-    """Median across the lane, sampled along Rf so that tilted lines are followed."""
-    half = lane["width"] / 2
-    cols = np.arange(lane["x"] - half, lane["x"] + half + 1)
-    cols = cols[(cols >= 0) & (cols <= img.shape[1] - 1)]
-    if len(cols) < 2:
+    """Median across a (possibly tilted) lane, only between its two ends."""
+    (tx, ty), (bx, by) = lane["top"], lane["bottom"]
+
+    def rf_of(x, y):
+        start = line_y(origin, x)
+        return (start - y) / (start - line_y(front, x))
+
+    if line_y(origin, bx) - line_y(front, bx) < 20 or by - ty < 20:
         return None
-    start, stop = line_y(origin, cols), line_y(front, cols)
-    if np.min(start - stop) < 20:
+    low, high = rf_of(bx, by), rf_of(tx, ty)
+    if high - low < 0.02:
         return None
+    rf = np.arange(low, high, 0.001)
+    offsets = np.arange(-lane["width"] / 2, lane["width"] / 2 + 1)
+    x = bx + np.tile(offsets, (len(rf), 1))
+    for _ in range(3):              # settle x on the tilted axis at each Rf
+        start = line_y(origin, x)
+        y = start + rf[:, None] * (line_y(front, x) - start)
+        x = bx + (tx - bx) * (y - by) / (ty - by) + offsets
     if channel == "gray":
         plane = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     else:
         plane = img[..., ["red", "green", "blue"].index(channel)]
-    rf = np.linspace(-0.05, 1.05, 1101)
-    map_x = np.tile(cols.astype(np.float32), (len(rf), 1))
-    map_y = (start + rf[:, None] * (stop - start)).astype(np.float32)
-    samples = cv2.remap(plane.astype(np.float32), map_x, map_y, cv2.INTER_LINEAR,
+    samples = cv2.remap(plane.astype(np.float32), x.astype(np.float32),
+                        y.astype(np.float32), cv2.INTER_LINEAR,
                         borderMode=cv2.BORDER_REPLICATE)
     signal = np.median(samples, axis=1).astype(np.float32)
     if polarity == "dark":
@@ -211,7 +219,11 @@ class PlateCanvas(pg.GraphicsLayoutWidget):
         shown = self.transform(pixels) if self.transform else pixels
         self.item.setImage(shown, levels=(0, 255))
         if auto_range:
-            self.view.autoRange()
+            self.fit()
+
+    def fit(self):
+        """Fit the plate only; overlays never change the zoom."""
+        self.view.autoRange(items=[self.item])
 
     def _report(self, pos) -> None:
         if self.pixels is None:
@@ -449,7 +461,8 @@ class LanesPanel(StagePanel):
 
     def __init__(self, window: "MainWindow"):
         super().__init__("Place the origin and front, then add lanes. "
-                         "Drag a lane to move it, or its edges to resize it.")
+                         "Drag the circles to tilt a lane or set its ends, the cross "
+                         "to move it and the diamond to set its width.")
         self.window, self.items = window, []
         self.timer = QtCore.QTimer(self, singleShot=True, interval=60)
         self.timer.timeout.connect(self.plot)
@@ -516,16 +529,32 @@ class LanesPanel(StagePanel):
         self.changed()
         self.refresh()
 
+    def ends(self, x: float) -> tuple[list, list]:
+        """Default lane ends: just inside the front, just below the origin."""
+        h = self.window.color.shape[0]
+        p = self.window.project
+        if p.origin and p.front:
+            start, stop = line_y(p.origin, x), line_y(p.front, x)
+            return ([x, start - 0.97 * (start - stop)],
+                    [x, start + 0.04 * (start - stop)])
+        return [x, h * .08], [x, h * .92]
+
     def add(self, source: dict | None = None):
         if self.window.color is None:
             return
         w = self.window.color.shape[1]
         width = source["width"] if source else w * .12
-        x = self.lanes[-1]["x"] + width * 1.4 if self.lanes else w * .25
+        last = self.lanes[-1]["bottom"][0] if self.lanes else None
+        x = w * .25 if last is None else min(last + width * 1.4, w - width / 2)
         role = source["role"] if source else ("test" if self.lanes else "control")
         lane = dict(source or {"amount": None, "unit": UNITS[0], "volume": None})
+        if source:
+            dx = x - source["bottom"][0]
+            top, bottom = ([px + dx, py] for px, py in (source["top"], source["bottom"]))
+        else:
+            top, bottom = self.ends(x)
         lane.update(name=self.next_name(role), role=role, width=width,
-                    x=min(x, w - width / 2))
+                    top=top, bottom=bottom)
         self.lanes.append(lane)
         self.changed()
         self.refresh(select=len(self.lanes) - 1)
@@ -597,7 +626,7 @@ class LanesPanel(StagePanel):
 
     # ------------------------------------------------------------ overlays
     def add_item(self, item):
-        self.window.canvas.view.addItem(item)
+        self.window.canvas.view.addItem(item, ignoreBounds=True)
         self.items.append(item)
         return item
 
@@ -619,27 +648,66 @@ class LanesPanel(StagePanel):
         update()
 
     def draw_lane(self, row: int, lane: dict):
-        half = lane["width"] / 2
-        region = self.add_item(pg.LinearRegionItem(
-            (lane["x"] - half, lane["x"] + half), brush=(255, 209, 102, 35)))
+        """Ends tilt and lengthen, centre moves, side diamond sets the width."""
+        outline = self.add_item(pg.PlotCurveItem(pen=pg.mkPen("#ffd166", width=1)))
         label = self.add_item(pg.TextItem(lane["name"], color="#ffd166",
-                                          anchor=(0.5, 0)))
-        label.setPos(lane["x"], 0)
+                                          anchor=(0.5, 1)))
+        top, bottom, centre, side = (
+            self.add_item(pg.TargetItem((0, 0), size=size, symbol=symbol,
+                                        pen="#ffd166"))
+            for size, symbol in ((11, "o"), (11, "o"), (13, "crosshair"), (10, "d")))
 
-        def moved(*_):
-            low, high = region.getRegion()
-            lane.update(x=(low + high) / 2, width=max(high - low, 3))
-            label.setPos(lane["x"], 0)
+        def place(item, x, y):
+            item.blockSignals(True)
+            item.setPos(x, y)
+            item.blockSignals(False)
+
+        def redraw():
+            (tx, ty), (bx, by), half = lane["top"], lane["bottom"], lane["width"] / 2
+            outline.setData([tx - half, tx + half, bx + half, bx - half, tx - half],
+                            [ty, ty, by, by, ty])
+            place(top, tx, ty)
+            place(bottom, bx, by)
+            place(centre, (tx + bx) / 2, (ty + by) / 2)
+            place(side, (tx + bx) / 2 + half, (ty + by) / 2)
+            label.setPos(tx, ty)
+
+        def apply(**values):
+            lane.update(values)
+            redraw()
             self.changed()
 
-        region.sigRegionChanged.connect(moved)
-        region.sigRegionChangeFinished.connect(lambda *_: self.table.selectRow(row))
+        def move_top(*_):
+            apply(top=[top.pos().x(), min(top.pos().y(), lane["bottom"][1] - 25)])
+
+        def move_bottom(*_):
+            apply(bottom=[bottom.pos().x(), max(bottom.pos().y(), lane["top"][1] + 25)])
+
+        def move_lane(*_):
+            (tx, ty), (bx, by) = lane["top"], lane["bottom"]
+            dx = centre.pos().x() - (tx + bx) / 2
+            dy = centre.pos().y() - (ty + by) / 2
+            apply(top=[tx + dx, ty + dy], bottom=[bx + dx, by + dy])
+
+        def resize(*_):
+            middle = (lane["top"][0] + lane["bottom"][0]) / 2
+            apply(width=max(2 * abs(side.pos().x() - middle), 6))
+
+        for item, slot in ((top, move_top), (bottom, move_bottom),
+                           (centre, move_lane), (side, resize)):
+            item.sigPositionChanged.connect(slot)
+            item.sigPositionChangeFinished.connect(
+                lambda *_: self.table.selectRow(row))
+        redraw()
 
     def refresh(self, select: int | None = None):
         """Rebuild overlays and table from the project."""
         for item in self.items:
             self.window.canvas.view.removeItem(item)
         self.items = []
+        for lane in self.lanes:            # upgrade lanes saved by 0.3.0
+            if "bottom" not in lane and self.window.color is not None:
+                lane["top"], lane["bottom"] = self.ends(lane.pop("x"))
         self.channel.blockSignals(True)
         self.channel.setCurrentText(self.window.project.densito_channel)
         self.channel.blockSignals(False)
@@ -710,7 +778,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.profile.addLegend()
         plot = self._dock("Densitogram", self.profile,
                           QtCore.Qt.BottomDockWidgetArea)
-        self.resizeDocks([side], [360], QtCore.Qt.Horizontal)
+        self.resizeDocks([side], [480], QtCore.Qt.Horizontal)
         self.resizeDocks([plot], [220], QtCore.Qt.Vertical)
 
         self.cursor_label = QtWidgets.QLabel()
@@ -739,7 +807,7 @@ class MainWindow(QtWidgets.QMainWindow):
                       ("Quit", keys.Quit, self.close)],
             "&Image": [("Rotate left", "Ctrl+L", lambda: self.rotate(-1)),
                        ("Rotate right", "Ctrl+R", lambda: self.rotate(1))],
-            "&View": [("Fit to window", "Ctrl+0", self.canvas.view.autoRange)],
+            "&View": [("Fit to window", "Ctrl+0", self.canvas.fit)],
             "&Help": [("About", None, self.about)],
         }
         toolbar = self.addToolBar("Main")
