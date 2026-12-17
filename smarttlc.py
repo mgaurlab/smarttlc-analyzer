@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SmartTLC Analyzer - open-source TLC plate image analysis (Phase 2: image preparation).
+"""SmartTLC Analyzer - open-source TLC plate image analysis (Phase 3: lanes and densitograms).
 
 Usage:  python smarttlc.py [image-or-project]      python smarttlc.py --check
 """
@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.progress import Progress
 from rich.table import Table
 
-APP_NAME, VERSION = "SmartTLC Analyzer", "0.2.2"
+APP_NAME, VERSION = "SmartTLC Analyzer", "0.3.0"
 PROJECT_EXT = ".tlcproj"
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
 console = Console()
@@ -46,8 +46,9 @@ class Project:
     image_path: str = ""
     rotation: int = 0                      # clockwise quarter turns
     crop: list | None = None               # four plate corners
-    origin_y: float | None = None          # Phase 3
-    front_y: float | None = None           # Phase 3
+    origin: list | None = None             # [[x1, y1], [x2, y2]]
+    front: list | None = None
+    densito_channel: str = "green"
     lanes: list = field(default_factory=list)
     spots: list = field(default_factory=list)   # Phase 4
     channel: str = "color"
@@ -134,6 +135,53 @@ def process(base: np.ndarray, project: Project) -> np.ndarray:
     return img
 
 
+# ====================================================== lanes and profiles
+UNITS = ["µg/mL", "mg/mL", "ppm", "µg", "ng"]      # ppm is treated as µg/mL
+
+
+def line_y(line, x):
+    (x1, y1), (x2, y2) = line
+    return y1 + (y2 - y1) * (x - x1) / ((x2 - x1) or 1.0)
+
+
+def applied_mass(lane: dict) -> float | None:
+    """Spotted amount in µg, or None if the entries are incomplete."""
+    amount, volume, unit = lane.get("amount"), lane.get("volume"), lane.get("unit")
+    if amount is None or unit in ("µg", "ng"):
+        return amount / 1000 if amount is not None and unit == "ng" else amount
+    if volume is None:
+        return None
+    return amount * volume / (1 if unit == "mg/mL" else 1000)
+
+
+def lane_profile(img, lane, origin, front, channel, polarity, baseline):
+    """Median across the lane, sampled along Rf so that tilted lines are followed."""
+    half = lane["width"] / 2
+    cols = np.arange(lane["x"] - half, lane["x"] + half + 1)
+    cols = cols[(cols >= 0) & (cols <= img.shape[1] - 1)]
+    if len(cols) < 2:
+        return None
+    start, stop = line_y(origin, cols), line_y(front, cols)
+    if np.min(start - stop) < 20:
+        return None
+    if channel == "gray":
+        plane = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    else:
+        plane = img[..., ["red", "green", "blue"].index(channel)]
+    rf = np.linspace(-0.05, 1.05, 1101)
+    map_x = np.tile(cols.astype(np.float32), (len(rf), 1))
+    map_y = (start + rf[:, None] * (stop - start)).astype(np.float32)
+    samples = cv2.remap(plane.astype(np.float32), map_x, map_y, cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+    signal = np.median(samples, axis=1).astype(np.float32)
+    if polarity == "dark":
+        signal = 255 - signal
+    if baseline:                            # rolling window of 0.2 Rf
+        signal = signal - cv2.morphologyEx(
+            signal.reshape(-1, 1), cv2.MORPH_OPEN, np.ones((201, 1), np.uint8)).ravel()
+    return rf, signal
+
+
 # ================================================================ widgets
 class PlateCanvas(pg.GraphicsLayoutWidget):
     """Zoomable, pannable view of the plate. Overlays are added to `view`."""
@@ -148,6 +196,7 @@ class PlateCanvas(pg.GraphicsLayoutWidget):
         self.view.addItem(self.item)
         self.pixels = None                 # analysis data
         self.transform = None              # display-only adjustment
+        self.extra = None                  # extra cursor text
         self.badge = QtWidgets.QLabel(self)
         self.badge.setStyleSheet("background:#ffd166; color:#151326; padding:3px 8px")
         self.badge.move(8, 8)
@@ -172,7 +221,8 @@ class PlateCanvas(pg.GraphicsLayoutWidget):
         h, w = self.pixels.shape[:2]
         inside = 0 <= p.x() < w and 0 <= p.y() < h
         rgb = ", ".join(map(str, np.atleast_1d(self.pixels[y, x]))) if inside else ""
-        self.cursorMoved.emit(f"x {x}  y {y}  value {rgb}" if inside else "")
+        more = self.extra(p.x(), p.y()) if inside and self.extra else ""
+        self.cursorMoved.emit(f"x {x}  y {y}  value {rgb}{more}" if inside else "")
 
 
 class StagePanel(QtWidgets.QWidget):
@@ -327,6 +377,9 @@ class ImagePanel(StagePanel):
     def change(self, auto_range: bool = False, **settings):
         if self.window.original is None:
             return
+        if ("crop" in settings and settings["crop"] != self.window.project.crop
+                and not self.window.confirm_clear()):
+            return
         self.cancel()
         for name, value in settings.items():
             setattr(self.window.project, name, value)
@@ -359,6 +412,7 @@ class ImagePanel(StagePanel):
             marker.sigPositionChanged.connect(self.draw)
         self.draw()
         self.refresh_view()
+        self.window.lanes_panel.refresh()
         self.apply.setEnabled(True)
 
     def points(self) -> list:
@@ -390,8 +444,232 @@ class ImagePanel(StagePanel):
         self.apply.setEnabled(False)
 
 
+class LanesPanel(StagePanel):
+    """Phase 3: reference lines, lanes and live densitograms."""
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__("Place the origin and front, then add lanes. "
+                         "Drag a lane to move it, or its edges to resize it.")
+        self.window, self.items = window, []
+        self.timer = QtCore.QTimer(self, singleShot=True, interval=60)
+        self.timer.timeout.connect(self.plot)
+        layout = QtWidgets.QVBoxLayout()
+        for row in ((("Place origin and front", self.place_lines),),
+                    (("Add lane", self.add), ("Duplicate", self.duplicate),
+                     ("Delete", self.delete))):
+            buttons = QtWidgets.QHBoxLayout()
+            for text, slot in row:
+                button = QtWidgets.QPushButton(text)
+                button.clicked.connect(lambda _=False, f=slot: f())
+                buttons.addWidget(button)
+            layout.addLayout(buttons)
+        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["Name", "Role", "Amount", "Unit", "µL", "µg"])
+        self.table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents)
+        self.table.setMinimumHeight(220)
+        self.table.itemChanged.connect(self.edited)
+        self.table.itemSelectionChanged.connect(self.timer.start)
+        layout.addWidget(self.table)
+        form = QtWidgets.QFormLayout()
+        self.channel = QtWidgets.QComboBox()
+        self.channel.addItems(["green", "gray", "red", "blue"])
+        self.overlay = QtWidgets.QCheckBox("Overlay all lanes")
+        self.baseline = QtWidgets.QCheckBox("Baseline preview")
+        form.addRow("Densitogram channel", self.channel)
+        form.addRow(self.overlay)
+        form.addRow(self.baseline)
+        layout.addLayout(form)
+        self.body.insertLayout(1, layout)
+        self.channel.currentTextChanged.connect(self.set_channel)
+        self.overlay.toggled.connect(self.plot)
+        self.baseline.toggled.connect(self.plot)
+
+    @property
+    def lanes(self) -> list:
+        return self.window.project.lanes
+
+    def changed(self):
+        self.window.dirty = True
+        self.window._refresh()
+        self.timer.start()
+
+    def set_channel(self, name: str):
+        self.window.project.densito_channel = name
+        self.changed()
+
+    def next_name(self, role: str) -> str:
+        prefix, n = ("Std" if role == "control" else "Sample"), 1
+        while any(lane["name"] == f"{prefix}-{n}" for lane in self.lanes):
+            n += 1
+        return f"{prefix}-{n}"
+
+    # ------------------------------------------------------------- actions
+    def place_lines(self):
+        if self.window.color is None:
+            return
+        h, w = self.window.color.shape[:2]
+        p = self.window.project
+        p.origin = [[w * .1, h * .88], [w * .9, h * .88]]
+        p.front = [[w * .1, h * .10], [w * .9, h * .10]]
+        self.changed()
+        self.refresh()
+
+    def add(self, source: dict | None = None):
+        if self.window.color is None:
+            return
+        w = self.window.color.shape[1]
+        width = source["width"] if source else w * .12
+        x = self.lanes[-1]["x"] + width * 1.4 if self.lanes else w * .25
+        role = source["role"] if source else ("test" if self.lanes else "control")
+        lane = dict(source or {"amount": None, "unit": UNITS[0], "volume": None})
+        lane.update(name=self.next_name(role), role=role, width=width,
+                    x=min(x, w - width / 2))
+        self.lanes.append(lane)
+        self.changed()
+        self.refresh(select=len(self.lanes) - 1)
+
+    def duplicate(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self.lanes):
+            self.add(self.lanes[row])
+
+    def delete(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self.lanes):
+            del self.lanes[row]
+            self.changed()
+            self.refresh(select=row - 1)
+
+    # --------------------------------------------------------------- table
+    def combo(self, row, column, values, key):
+        widget = QtWidgets.QComboBox()
+        widget.addItems(values)
+        widget.setCurrentText(self.lanes[row][key])
+        widget.currentTextChanged.connect(lambda v: self.set_choice(row, key, v))
+        self.table.setCellWidget(row, column, widget)
+
+    def set_choice(self, row, key, value):
+        lane = self.lanes[row]
+        auto = lane["name"].startswith(("Std-", "Sample-"))
+        lane[key] = value
+        if key == "role" and auto:
+            lane["name"] = ""
+            lane["name"] = self.next_name(value)
+        self.changed()
+        QtCore.QTimer.singleShot(0, lambda: self.refresh(select=row))
+
+    def edited(self, item):
+        row, column = item.row(), item.column()
+        lane, text = self.lanes[row], item.text().strip()
+        if column == 0:
+            lane["name"] = text or lane["name"]
+        else:
+            try:
+                value = float(text.replace(",", ".")) if text else None
+                if value is not None and not 0 <= value < float("inf"):
+                    raise ValueError
+                lane["amount" if column == 2 else "volume"] = value
+            except ValueError:
+                self.window.statusBar().showMessage("Enter a positive number.", 5000)
+        self.changed()
+        QtCore.QTimer.singleShot(0, lambda: self.refresh(select=row))
+
+    def fill_table(self, select):
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.lanes))
+        for row, lane in enumerate(self.lanes):
+            mass = applied_mass(lane)
+            texts = {0: lane["name"], 2: lane["amount"], 4: lane["volume"], 5: mass}
+            for column, value in texts.items():
+                text = "" if value is None else (
+                    value if isinstance(value, str) else f"{value:g}")
+                item = QtWidgets.QTableWidgetItem(text)
+                if column == 5:
+                    item.setFlags(QtCore.Qt.ItemIsEnabled)
+                self.table.setItem(row, column, item)
+            self.combo(row, 1, ["control", "test"], "role")
+            self.combo(row, 3, UNITS, "unit")
+        if self.lanes:
+            self.table.selectRow(min(max(select, 0), len(self.lanes) - 1))
+        self.table.blockSignals(False)
+
+    # ------------------------------------------------------------ overlays
+    def add_item(self, item):
+        self.window.canvas.view.addItem(item)
+        self.items.append(item)
+        return item
+
+    def draw_line(self, key: str, color: str):
+        points = getattr(self.window.project, key)
+        curve = self.add_item(pg.PlotCurveItem(pen=pg.mkPen(color, width=2)))
+        ends = [self.add_item(pg.TargetItem(tuple(pt), size=14, pen=color, label=name))
+                for pt, name in zip(points, (key, ""))]
+
+        def update(*_):
+            pts = [[e.pos().x(), e.pos().y()] for e in ends]
+            curve.setData([p[0] for p in pts], [p[1] for p in pts])
+            if pts != getattr(self.window.project, key):
+                setattr(self.window.project, key, pts)
+                self.changed()
+
+        for end in ends:
+            end.sigPositionChanged.connect(update)
+        update()
+
+    def draw_lane(self, row: int, lane: dict):
+        half = lane["width"] / 2
+        region = self.add_item(pg.LinearRegionItem(
+            (lane["x"] - half, lane["x"] + half), brush=(255, 209, 102, 35)))
+        label = self.add_item(pg.TextItem(lane["name"], color="#ffd166",
+                                          anchor=(0.5, 0)))
+        label.setPos(lane["x"], 0)
+
+        def moved(*_):
+            low, high = region.getRegion()
+            lane.update(x=(low + high) / 2, width=max(high - low, 3))
+            label.setPos(lane["x"], 0)
+            self.changed()
+
+        region.sigRegionChanged.connect(moved)
+        region.sigRegionChangeFinished.connect(lambda *_: self.table.selectRow(row))
+
+    def refresh(self, select: int | None = None):
+        """Rebuild overlays and table from the project."""
+        for item in self.items:
+            self.window.canvas.view.removeItem(item)
+        self.items = []
+        self.channel.blockSignals(True)
+        self.channel.setCurrentText(self.window.project.densito_channel)
+        self.channel.blockSignals(False)
+        self.fill_table(self.table.currentRow() if select is None else select)
+        if self.window.color is not None and not self.window.image_panel.markers:
+            if self.window.project.origin and self.window.project.front:
+                self.draw_line("origin", "#4cc9f0")
+                self.draw_line("front", "#f72585")
+            for row, lane in enumerate(self.lanes):
+                self.draw_lane(row, lane)
+        self.plot()
+
+    def plot(self, *_):
+        chart, p = self.window.profile, self.window.project
+        chart.clear()
+        if self.window.color is None or not (p.origin and p.front):
+            return
+        current = self.table.currentRow()
+        for row, lane in enumerate(self.lanes):
+            if not (self.overlay.isChecked() or row == current):
+                continue
+            result = lane_profile(self.window.color, lane, p.origin, p.front,
+                                  p.densito_channel, p.polarity,
+                                  self.baseline.isChecked())
+            if result:
+                chart.plot(*result, pen=pg.intColor(row, 8), name=lane["name"])
+        chart.enableAutoRange(axis="y")
+
+
 STAGES = [
-    ("Lanes", "Place the origin, solvent front and lanes.", 3),
     ("Spots", "Detect, highlight and edit spots.", 4),
     ("Results", "Rf values, calibration and concentrations.", 5),
     ("Report", "Export tables and a PDF report.", 6),
@@ -403,6 +681,7 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.project, self.project_file, self.dirty = Project(), None, False
         self.original = None               # untouched pixels
+        self.color = None                  # corrected colour data for profiles
         self.resize(1200, 800)
         self.setAcceptDrops(True)
 
@@ -415,6 +694,10 @@ class MainWindow(QtWidgets.QMainWindow):
         scroll.setWidget(self.image_panel)
         tabs.addTab(scroll, "Image")
         self.canvas.transform = self.image_panel.view_image
+        self.lanes_panel = LanesPanel(self)
+        lanes_scroll = QtWidgets.QScrollArea(widgetResizable=True)
+        lanes_scroll.setWidget(self.lanes_panel)
+        tabs.addTab(lanes_scroll, "Lanes")
         for title, description, phase in STAGES:
             tabs.addTab(StagePanel(description, phase), title)
         side = self._dock("Workflow", tabs, QtCore.Qt.RightDockWidgetArea)
@@ -423,11 +706,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.profile = pg.PlotWidget()     # densitogram, used from Phase 3
         self.profile.setLabel("bottom", "Rf")
         self.profile.setLabel("left", "Signal")
-        self.profile.setXRange(0, 1)
-        self.profile.setYRange(0, 1)
-        self.profile.setMouseEnabled(False, False)    # until Phase 3
-        self.profile.setMenuEnabled(False)
-        self.profile.hideButtons()
+        self.profile.setXRange(-0.05, 1.05)
+        self.profile.addLegend()
         plot = self._dock("Densitogram", self.profile,
                           QtCore.Qt.BottomDockWidgetArea)
         self.resizeDocks([side], [360], QtCore.Qt.Horizontal)
@@ -436,6 +716,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_label = QtWidgets.QLabel()
         self.statusBar().addPermanentWidget(self.cursor_label)
         self.canvas.cursorMoved.connect(self.cursor_label.setText)
+        self.canvas.extra = self.rf_text
         self.profile.plotItem.layout.setContentsMargins(4, 12, 12, 4)
         self.statusBar().setMinimumHeight(28)
         self._build_menus()
@@ -504,6 +785,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.image_panel.sync()
         self.project_file = source if is_project else None
         self.canvas.show_image(pixels, auto_range=True)
+        self.update_color()
+        self.lanes_panel.refresh(select=0)
         self.image_panel.update_scale_label()
         self._refresh()
         self.statusBar().clearMessage()
@@ -529,6 +812,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project_file, self.dirty = target, False
         self._refresh()
         console.log(f"Saved [green]{escape(target.name)}[/green]")
+        if self.project.lanes:
+            table = Table(title="Lanes", box=box.ROUNDED)
+            for column in ("Name", "Role", "Applied µg"):
+                table.add_column(column)
+            for lane in self.project.lanes:
+                mass = applied_mass(lane)
+                table.add_row(escape(lane["name"]), lane["role"],
+                              "-" if mass is None else f"{mass:g}")
+            console.print(table)
+        return True
+
+    def update_color(self):
+        self.color = process(self.base(), replace(self.project, channel="color"))
+
+    def rf_text(self, x: float, y: float) -> str:
+        p = self.project
+        if not (p.origin and p.front) or self.image_panel.markers:
+            return ""
+        start, stop = line_y(p.origin, x), line_y(p.front, x)
+        return f"  Rf {(start - y) / (start - stop):.2f}" if start - stop > 1 else ""
+
+    def confirm_clear(self) -> bool:
+        """Geometry changes would misalign lines and lanes."""
+        p = self.project
+        if not (p.lanes or p.origin):
+            return True
+        box_ = QtWidgets.QMessageBox
+        if box_.question(self, "Clear lines and lanes?",
+                         "Cropping or rotating removes the lines and lanes.") != box_.Yes:
+            return False
+        p.lanes, p.origin, p.front = [], None, None
         return True
 
     def base(self) -> np.ndarray:
@@ -538,12 +852,14 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             self.canvas.show_image(process(self.base(), self.project), auto_range=auto_range)
             self.image_panel.update_scale_label()
+            self.update_color()
+            self.lanes_panel.refresh()
         except (ValueError, cv2.error) as exc:
             console.log(f"[red]Processing failed:[/red] {escape(str(exc))}")
             self.statusBar().showMessage(str(exc), 8000)
 
     def rotate(self, turns: int):
-        if self.original is None:
+        if self.original is None or not self.confirm_clear():
             return
         self.image_panel.cancel()
         for _ in range(turns % 4):         # move saved corners with the image
