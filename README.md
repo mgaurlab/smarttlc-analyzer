@@ -1,0 +1,32 @@
+# SmartTLC Analyzer
+
+Open-source TLC plate image analysis in Python. Early development: Linux only for now.
+
+## Install (Ubuntu / Debian)
+
+    sudo apt install python3-venv libxcb-cursor0
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    python smarttlc.py
+
+`python smarttlc.py --check` prints the installed versions.
+
+## Works now
+
+Open or drag in an image, zoom and pan, rotate, read pixel values, save and reopen projects.
+The workflow tabs and densitogram panel are placeholders.
+
+## Roadmap
+
+- [x] Phase 1: application framework
+- [ ] Phase 2: crop, perspective and illumination correction
+- [ ] Phase 3: origin, solvent front and lanes
+- [ ] Phase 4: spot detection, highlighting and editing
+- [ ] Phase 5: Rf, calibration and quantification
+- [ ] Phase 6: CSV, Excel and PDF reports
+- [ ] Phase 7: packaging and validation
+
+## License
+
+MIT
