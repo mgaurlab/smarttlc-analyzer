@@ -15,14 +15,14 @@ Open-source TLC plate image analysis in Python. Early development: Linux only fo
 ## Works now
 
 Open or drag in an image, zoom and pan, rotate, crop and straighten by four corners, pick a channel, correct illumination, adjust a view-only display (neutral, invert, contrast), read pixel values, save and reopen projects.
-Origin and solvent-front lines, lanes and live densitograms. Spots, Results and Report tabs are placeholders.
+Origin and solvent-front lines, lanes and live densitograms. Spot detection with editable bounds, Rf, area and RGB. Results and Report tabs are placeholders.
 
 ## Roadmap
 
 - [x] Phase 1: application framework
 - [x] Phase 2: crop, perspective and illumination correction
 - [x] Phase 3: origin, solvent front and lanes
-- [ ] Phase 4: spot detection, highlighting and editing
+- [x] Phase 4: spot detection, highlighting and editing
 - [ ] Phase 5: Rf, calibration and quantification
 - [ ] Phase 6: CSV, Excel and PDF reports
 - [ ] Phase 7: packaging and validation
