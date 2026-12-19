@@ -59,6 +59,14 @@ class ImagePanel(StagePanel):
         self.black = QtWidgets.QSlider(QtCore.Qt.Horizontal, maximum=254)
         self.white = QtWidgets.QSlider(QtCore.Qt.Horizontal, minimum=1, maximum=255)
         self.white.setValue(255)
+        self.gamma_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal, minimum=20, maximum=300)
+        self.gamma_slider.setValue(100)
+        self.gamma_label = QtWidgets.QLabel("1.00")
+        gamma_row = QtWidgets.QHBoxLayout()
+        gamma_row.addWidget(self.gamma_slider)
+        gamma_row.addWidget(self.gamma_label)
+        self.colormap_box = QtWidgets.QComboBox()
+        self.colormap_box.addItems(["none", "inferno", "viridis", "plasma", "magma", "jet"])
         auto = QtWidgets.QPushButton("Auto contrast")
         plain = QtWidgets.QPushButton("Reset view")
         group = QtWidgets.QGroupBox("View only (data unchanged)")
@@ -67,11 +75,14 @@ class ImagePanel(StagePanel):
         view.addRow(self.invert)
         view.addRow("Black level", self.black)
         view.addRow("White level", self.white)
+        view.addRow("Gamma", gamma_row)
+        view.addRow("Heat map", self.colormap_box)
         view.addRow(auto)
         view.addRow(plain)
         self.body.insertWidget(2, group)
         for signal in (self.neutral.toggled, self.invert.toggled,
-                       self.black.valueChanged, self.white.valueChanged):
+                       self.black.valueChanged, self.white.valueChanged,
+                       self.gamma_slider.valueChanged, self.colormap_box.currentTextChanged):
             signal.connect(self.refresh_view)
         auto.clicked.connect(self.auto_contrast)
         plain.clicked.connect(self.reset_view)
@@ -95,19 +106,41 @@ class ImagePanel(StagePanel):
     def view_image(self, pixels: np.ndarray) -> np.ndarray:
         """What the screen shows. Analysis code must use canvas.pixels."""
         low, high = self.black.value(), max(self.white.value(), self.black.value() + 1)
-        lut = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255).astype(np.uint8)
+        gamma = max(self.gamma_slider.value() / 100.0, 0.05)
+        self.gamma_label.setText(f"{gamma:.2f}")
+        cmap_name = self.colormap_box.currentText()
+        norm = np.clip((np.arange(256) - low) / (high - low), 0.0, 1.0)
+        if abs(gamma - 1.0) > 1e-3:
+            norm = np.power(norm, 1.0 / gamma)
+        lut = np.clip(norm * 255.0, 0, 255).astype(np.uint8)
         names = [name for name, active in (
             ("neutral", self.neutral.isChecked()), ("inverted", self.invert.isChecked()),
-            ("contrast", (low, high) != (0, 255))) if active]
+            ("contrast", (low, high) != (0, 255)),
+            (f"gamma {gamma:.2f}", abs(gamma - 1.0) > 1e-3),
+            (cmap_name, cmap_name != "none")) if active]
         badge = self.window.canvas.badge
         badge.setText("View only: " + ", ".join(names))
         badge.adjustSize()
         badge.setVisible(bool(names))
         if self.invert.isChecked():
             lut = 255 - lut
-        return cv2.LUT(self.neutralised(pixels), lut)
+        out = cv2.LUT(self.neutralised(pixels), lut)
+        cmaps = {
+            "inferno": cv2.COLORMAP_INFERNO,
+            "viridis": cv2.COLORMAP_VIRIDIS,
+            "plasma": cv2.COLORMAP_PLASMA,
+            "magma": cv2.COLORMAP_MAGMA,
+            "jet": cv2.COLORMAP_JET,
+        }
+        if cmap_name in cmaps:
+            gray = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY) if out.ndim == 3 else out
+            out = cv2.cvtColor(cv2.applyColorMap(gray, cmaps[cmap_name]), cv2.COLOR_BGR2RGB)
+        return out
 
     def refresh_view(self, *_):
+        p = self.window.project
+        p.view_gamma = round(self.gamma_slider.value() / 100.0, 2)
+        p.view_colormap = self.colormap_box.currentText()
         if self.window.canvas.pixels is not None:
             self.window.canvas.show_image(self.window.canvas.pixels)
 
@@ -124,6 +157,8 @@ class ImagePanel(StagePanel):
         self.invert.setChecked(False)
         self.black.setValue(0)
         self.white.setValue(255)
+        self.gamma_slider.setValue(100)
+        self.colormap_box.setCurrentText("none")
 
     def show_uncorrected(self):
         if self.window.original is None or self.markers:
@@ -143,7 +178,8 @@ class ImagePanel(StagePanel):
     def sync(self):
         """Show the project's settings without triggering changes."""
         p = self.window.project
-        widgets = (self.channel, self.correct, self.polarity, self.scale)
+        widgets = (self.channel, self.correct, self.polarity, self.scale,
+                   self.gamma_slider, self.colormap_box)
         for widget in widgets:
             widget.blockSignals(True)
         self.channel.setCurrentText(p.channel)
@@ -151,6 +187,11 @@ class ImagePanel(StagePanel):
         self.polarity.setCurrentText(p.polarity)
         self.scale.setValue(p.bg_scale)
         self.scale_label.setText(f"{p.bg_scale}%")
+        gamma_val = int(round(max(0.2, min(3.0, float(p.view_gamma))) * 100))
+        self.gamma_slider.setValue(gamma_val)
+        self.gamma_label.setText(f"{gamma_val / 100.0:.2f}")
+        if p.view_colormap in ("none", "inferno", "viridis", "plasma", "magma", "jet"):
+            self.colormap_box.setCurrentText(p.view_colormap)
         for widget in widgets:
             widget.blockSignals(False)
 

@@ -41,8 +41,8 @@
   ],
   "densito_channel": "green",
   "rf_window": [
-    0.349,
-    1.289
+    0.0,
+    1.0
   ],
   "spot_sens": 6,
   "lanes": [
@@ -61,7 +61,8 @@
         197.6434802404733,
         2056.9675083664033
       ],
-      "id": 1
+      "id": 1,
+      "plot": true
     },
     {
       "amount": null,
@@ -78,20 +79,21 @@
         599.7133807871348,
         2053.8346734890047
       ],
-      "id": 2
+      "id": 2,
+      "plot": true
     }
   ],
   "spots": [
     {
       "lane": 1,
-      "rf_min": 0.08382224806095213,
-      "rf_max": 0.18294970754192907,
+      "rf_min": 0.0902450453663184,
+      "rf_max": 0.17224504536631846,
       "source": "auto"
     },
     {
       "lane": 1,
-      "rf_min": 0.5400201737594903,
-      "rf_max": 0.6009061872326589,
+      "rf_min": 0.5282450453663188,
+      "rf_max": 0.6212450453663189,
       "source": "auto"
     },
     {
@@ -108,20 +110,23 @@
     },
     {
       "lane": 1,
-      "rf_min": 0.626597376454124,
-      "rf_max": 0.6777652547975368,
+      "rf_min": 0.6212450453663189,
+      "rf_max": 0.7002450453663189,
       "source": "manual"
     },
     {
       "lane": 2,
-      "rf_min": 0.6353064263782993,
-      "rf_max": 0.6809540952904939,
+      "rf_min": 0.6320950277256161,
+      "rf_max": 0.6830950277256161,
       "source": "manual"
     }
   ],
   "channel": "color",
   "correct": true,
   "polarity": "dark",
-  "bg_scale": 24,
+  "bg_scale": 46,
+  "quant_metric": "height",
+  "rf_tolerance": 0.04,
+  "exclude_origin": true,
   "format_version": 1
 }
