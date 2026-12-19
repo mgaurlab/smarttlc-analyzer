@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import platform
 import sys
 from dataclasses import replace
@@ -21,16 +22,13 @@ from .canvas import PlateCanvas
 from .config import APP_NAME, IMAGE_EXTS, PROJECT_EXT, VERSION, console
 from .imaging import process
 from .lanes import applied_mass, line_y
-from .panels.base import StagePanel
+from .spots import lane_point
 from .panels.image_panel import ImagePanel
 from .panels.lanes_panel import LanesPanel
+from .panels.report_panel import ReportPanel
+from .panels.results_panel import ResultsPanel
 from .panels.spots_panel import SpotsPanel
-from .project import Project, read_image
-
-STAGES = [
-    ("Results", "Rf values, calibration and concentrations.", 5),
-    ("Report", "Export tables and a PDF report.", 6),
-]
+from .project import Project, compute_sha256, read_image
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -39,6 +37,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project, self.project_file, self.dirty = Project(), None, False
         self.original = None               # untouched pixels
         self.color = None                  # corrected colour data for profiles
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._hover_marker = None
         self.resize(1200, 800)
         self.setAcceptDrops(True)
 
@@ -59,8 +60,14 @@ class MainWindow(QtWidgets.QMainWindow):
         spots_scroll = QtWidgets.QScrollArea(widgetResizable=True)
         spots_scroll.setWidget(self.spots_panel)
         tabs.addTab(spots_scroll, "Spots")
-        for title, description, phase in STAGES:
-            tabs.addTab(StagePanel(description, phase), title)
+        self.results_panel = ResultsPanel(self)
+        results_scroll = QtWidgets.QScrollArea(widgetResizable=True)
+        results_scroll.setWidget(self.results_panel)
+        tabs.addTab(results_scroll, "Results")
+        self.report_panel = ReportPanel(self)
+        report_scroll = QtWidgets.QScrollArea(widgetResizable=True)
+        report_scroll.setWidget(self.report_panel)
+        tabs.addTab(report_scroll, "Report")
         side = self._dock("Workflow", tabs, QtCore.Qt.RightDockWidgetArea)
         self.setCorner(QtCore.Qt.BottomRightCorner, QtCore.Qt.RightDockWidgetArea)
 
@@ -70,6 +77,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.profile.setXRange(-0.05, 1.05)
         self.profile.addLegend()
         self.profile.scene().sigMouseClicked.connect(self.spots_panel.chart_clicked)
+        self.profile.scene().sigMouseMoved.connect(self._chart_hovered)
+        self._hover_marker = pg.ScatterPlotItem(
+            size=10, pen=pg.mkPen("#4cc9f0", width=2), brush=pg.mkBrush(76, 201, 240, 120)
+        )
+        self._hover_marker.setZValue(50)
+        self._hover_marker.hide()
+        self.canvas.view.addItem(self._hover_marker, ignoreBounds=True)
         plot = self._dock("Densitogram", self.profile,
                           QtCore.Qt.BottomDockWidgetArea)
         self.resizeDocks([side], [480], QtCore.Qt.Horizontal)
@@ -99,6 +113,8 @@ class MainWindow(QtWidgets.QMainWindow):
                       ("Save project", keys.Save, self.save),
                       ("Save project as…", keys.SaveAs, lambda: self.save(True)),
                       ("Quit", keys.Quit, self.close)],
+            "&Edit": [("Undo", keys.Undo, self.undo),
+                      ("Redo", keys.Redo, self.redo)],
             "&Image": [("Rotate left", "Ctrl+L", lambda: self.rotate(-1)),
                        ("Rotate right", "Ctrl+R", lambda: self.rotate(1))],
             "&View": [("Fit to window", "Ctrl+0", self.canvas.fit)],
@@ -144,6 +160,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.image_panel.reset_view()
         self.original = original
         self.project, self.dirty = project, False
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        sha = compute_sha256(project.image_path)
+        sha_warning = ""
+        if is_project and project.image_sha256 and sha and sha != project.image_sha256:
+            sha_warning = "Warning: source image file changed since project was saved."
+            console.log(f"[yellow]{sha_warning}[/yellow]")
+        elif not project.image_sha256 and sha:
+            project.image_sha256 = sha
         self.image_panel.sync()
         self.project_file = source if is_project else None
         self.canvas.show_image(pixels, auto_range=True)
@@ -151,7 +176,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lanes_panel.refresh(select=0)
         self.image_panel.update_scale_label()
         self._refresh()
-        self.statusBar().clearMessage()
+        if sha_warning:
+            self.statusBar().showMessage(sha_warning, 10000)
+        else:
+            self.statusBar().clearMessage()
         console.log(f"Opened [cyan]{escape(source.name)}[/cyan] "
                     f"({pixels.shape[1]} x {pixels.shape[0]} px)")
 
@@ -184,6 +212,67 @@ class MainWindow(QtWidgets.QMainWindow):
                               "-" if mass is None else f"{mass:g}")
             console.print(table)
         return True
+
+    # ------------------------------------------------------------ undo / redo
+    def _snapshot(self) -> dict:
+        p = self.project
+        return copy.deepcopy({
+            "origin": p.origin,
+            "front": p.front,
+            "lanes": p.lanes,
+            "spots": p.spots,
+            "norm_ref_spot": p.norm_ref_spot,
+        })
+
+    def _apply_snapshot(self, snap: dict):
+        p = self.project
+        for key, value in snap.items():
+            setattr(p, key, copy.deepcopy(value))
+        self.dirty = True
+        self._refresh()
+        self.lanes_panel.refresh()
+
+    def push_undo(self):
+        if self.original is None:
+            return
+        self._undo_stack.append(self._snapshot())
+        if len(self._undo_stack) > 40:
+            self._undo_stack = self._undo_stack[-40:]
+        self._redo_stack.clear()
+
+    def undo(self):
+        if not self._undo_stack:
+            self.statusBar().showMessage("Nothing to undo.", 3000)
+            return
+        self._redo_stack.append(self._snapshot())
+        self._apply_snapshot(self._undo_stack.pop())
+        self.statusBar().showMessage("Undid last edit.", 3000)
+
+    def redo(self):
+        if not self._redo_stack:
+            self.statusBar().showMessage("Nothing to redo.", 3000)
+            return
+        self._undo_stack.append(self._snapshot())
+        self._apply_snapshot(self._redo_stack.pop())
+        self.statusBar().showMessage("Redid edit.", 3000)
+
+    # ------------------------------------------------------ linked crosshair
+    def _chart_hovered(self, scene_pos):
+        p = self.project
+        lane = self.spots_panel.active()
+        vb = self.profile.plotItem.vb
+        if (self.color is None or not (p.origin and p.front) or lane is None
+                or self.image_panel.markers
+                or not vb.sceneBoundingRect().contains(scene_pos)):
+            self._hover_marker.hide()
+            return
+        rf_val = float(vb.mapSceneToView(scene_pos).x())
+        if not (-0.05 <= rf_val <= 1.05):
+            self._hover_marker.hide()
+            return
+        x, y = lane_point(lane, p.origin, p.front, rf_val)
+        self._hover_marker.setData(pos=[(x, y)])
+        self._hover_marker.show()
 
     def update_color(self):
         self.color = process(self.base(), replace(self.project, channel="color"))

@@ -1,0 +1,64 @@
+How to Analyse Thin Layer Chromatography (TLC) Experiments Using Phoretix 1D Image Analysis Software
+https://www.youtube.com/watch?v=U1_6lGX3k7k
+7,848 views  Nov 23, 2022  #TLC #rf #FDA
+This tutorial will show you how to analyze thin layer chromatography slides/images using TotalLab's Phoretix 1D image analysis software. 
+
+Phoretix 1D is fully Windows 10/11 and Mac (including M1 chips) compatible and is the latest culmination of our 20 years' worth of experience developing software for the life science industry.
+
+0:00 - Intro
+0:34 - Image Adjustment
+1:00 - Contrast/False Colour Settings
+2:51 - Creating Lanes for Samples
+3:39 - Editing Lanes
+5:30 - Background Removal
+7:25 - Rf Calibration
+12:02 - Defining Spots
+13:48 - Normalisation of Fractions
+14:50 - Quanitfication of Fractions
+15:50 - Creating Reports/Exporting Results and Data
+
+For a free trial of Phoretix 1D to see how well it works with your images, please fill in the form here:
+https://totallab.com/products/phoreti...
+
+Phoretix 1D can provide quantitative analysis of blot and gel images, lateral flow test images, TLC (thin layer chromotography) images and more.
+ 
+See our other image analysis-based products here: https://totallab.com/products/
+
+And if you want to get in touch with us here at TotalLab:
+
+Website: http://www.totallab.com/ 
+LinkedIn:   / tota.  .
+
+#TLC #thinlayerchromatography #retardationfactor #software #quantification #immunoblot #rf #imageanalysis #cliqs #totallab1d #imagej #21cfr #FDA #science #lifescience
+
+
+This tutorial from *TotalLab* demonstrates how to analyze thin layer chromatography (TLC) images using *Phoretix 1D* image analysis software (0:00-0:27).
+
+*   **Image Adjustment & False Colour:** The presenter inverts measurements so peaks read above background rather than as troughs, adjusts auto contrast and gamma, and applies a heat map color scheme to highlight faint spots without altering underlying data (0:34-2:47).
+*   **Creating & Editing Lanes:** Instead of automatic lane detection, three lanes are added manually—two for sample fractions and one reserved for retardation factor (Rf) measurement—using bendy lane tools and width adjustments to capture signal and align with pencil marks (2:51-5:29).
+*   **Background Removal & Rf Calibration:** Rolling ball background subtraction is applied across changing lane backgrounds, followed by setting Rf calibration points (0%, 50%, and 100% / 0 to 1) from sample origin and solvent front marks to fit a linear calibration curve (5:30-12:01).
+*   **Defining Spots, Normalisation & Quantification:** Diffuse fractions are manually selected in the profile view to calculate Rf values and peak volumes, then optionally normalized to a reference fraction or calibrated against known standards (12:02-15:48).
+*   **Exporting Results & Reports:** Users can export selected columns from the results table as CSV, copy data to the clipboard for statistical tools, or generate PDF reports and extended Excel CSV files (15:50-17:28).
+
+
+Here are the steps to analyze thin layer chromatography (TLC) images in *Phoretix 1D*:
+
+1.  **Invert & Adjust Image:** Invert measurements if peaks appear as troughs, then adjust auto contrast, gamma, and false color (such as a heat map) to highlight faint spots without altering underlying data (0:34-2:47).
+2.  **Create & Edit Lanes:** Manually add lanes instead of using automatic detection—two for samples and one for retardation factor (Rf) calibration—then use bendy lanes and adjust widths to align with pencil marks and capture signal (2:51-5:29).
+3.  **Subtract Background:** Apply rolling ball background subtraction to handle shifting baseline intensity across each lane (5:30-7:03).
+4.  **Calibrate Rf:** Set calibration markers (such as 0%, 50%, and 100%, or 0 to 1) at the sample application and solvent front positions using a linear curve (7:25-12:01).
+5.  **Define Spots & Quantify:** Manually select diffuse fractions in the profile view to read Rf values and peak volumes, then optionally normalize to a reference fraction or calibrate against known standards (12:02-15:48).
+6.  **Export & Report:** Select the columns you want in the results table and export as CSV, copy to the clipboard for statistical software, or generate PDF reports and extended Excel CSV files (15:50-17:15).
+
+Retardation factor (Rf) calibration maps where your sample was applied and how far the solvent traveled so the software can measure how far each fraction moved relative to the plate and each other (7:25-8:21, 11:15-11:28). In the video, the presenter sets three calibration points—such as 0%, 50%, and 100% (or 0 to 1)—on a dedicated lane and fits a linear curve to read off each spot's position (8:22-9:54, 11:32-11:58).
+
+
+Chronological paraphrase of what is spoken across the tutorial:
+
+*   **Intro & Image Adjustment:** The presenter introduces analyzing thin layer chromatography (TLC) images in *Phoretix 1D*, inverts measurements so peaks appear instead of troughs, and adjusts auto contrast and gamma (0:01-1:27).
+*   **False Colour:** They test color schemes and choose a heat map option to boost contrast for faint spots without altering the underlying data (1:30-2:51).
+*   **Creating & Editing Lanes:** They skip automatic lane detection due to noisy smeared fractions, manually add three lanes (two for samples and one for retardation factor, or Rf), bend curved lanes to capture signal, and narrow a lane to avoid high background (2:53-5:29).
+*   **Background Removal:** They explain why rolling ball subtraction adapts better than a constant value across varying lane background intensities (5:30-7:03).
+*   **Rf Calibration:** Using three steps (0%, 50%, and 100%, or 0 to 1) aligned with sample origin and solvent front pencil marks, they fit a linear calibration curve on the reference lane (7:25-12:01).
+*   **Defining Spots, Normalisation & Quantification:** Instead of automatic band detection, they manually drag across diffuse fractions to read Rf values and peak volumes, then show how to normalize to a reference fraction or calibrate against known standards (12:02-15:48).
+*   **Exporting & Wrap-Up:** They explain exporting chosen columns as CSV, copying tables for statistical software, or generating PDF reports and extended Excel CSVs, before pointing to trial links (15:50-17:24).

@@ -36,20 +36,33 @@ def lane_rf(lane, origin, front):
     return np.arange(low, high, 0.001) if high - low >= 0.02 else None
 
 
+def lane_center_x(lane: dict, y):
+    """Centerline x coordinate at y, following optional intermediate bend nodes."""
+    (tx, ty), (bx, by) = lane["top"], lane["bottom"]
+    bends = lane.get("bends") or []
+    if not bends:
+        return bx + (tx - bx) * (y - by) / ((ty - by) or -1.0)
+    nodes = sorted([lane["top"], *bends, lane["bottom"]], key=lambda pt: pt[1])
+    ys = np.asarray([pt[1] for pt in nodes], dtype=np.float64)
+    xs = np.asarray([pt[0] for pt in nodes], dtype=np.float64)
+    return np.interp(y, ys, xs)
+
+
 def lane_grid(lane, origin, front, rf):
-    """Pixel coordinates of every (Rf, column) sample of a tilted lane."""
+    """Pixel coordinates of every (Rf, column) sample of a tilted or curved lane."""
     (tx, ty), (bx, by) = lane["top"], lane["bottom"]
     offsets = np.arange(-lane["width"] / 2, lane["width"] / 2 + 1)
     x = bx + np.tile(offsets, (len(rf), 1))
-    for _ in range(3):              # settle x on the tilted axis at each Rf
+    for _ in range(3):              # settle x on the lane axis at each Rf
         start = line_y(origin, x)
         y = start + rf[:, None] * (line_y(front, x) - start)
-        x = bx + (tx - bx) * (y - by) / (ty - by) + offsets
+        x = lane_center_x(lane, y) + offsets
     return x.astype(np.float32), y.astype(np.float32)
 
 
-def lane_profile(img, lane, origin, front, channel, polarity, baseline):
-    """Median across a (possibly tilted) lane, only between its two ends."""
+def lane_profile(img, lane, origin, front, channel, polarity, baseline,
+                 baseline_radius: int = 201):
+    """Median across a (possibly tilted/curved) lane, only between its two ends."""
     rf = lane_rf(lane, origin, front)
     if rf is None:
         return None
@@ -63,9 +76,11 @@ def lane_profile(img, lane, origin, front, channel, polarity, baseline):
     signal = np.median(samples, axis=1).astype(np.float32)
     if polarity == "dark":
         signal = 255 - signal
-    if baseline:                            # rolling window of 0.2 Rf
+    if baseline:                            # adjustable rolling-open window
+        win = max(11, int(baseline_radius)) | 1
+        win = min(win, max(11, (len(signal) // 2) | 1))
         signal = signal - cv2.morphologyEx(
-            signal.reshape(-1, 1), cv2.MORPH_OPEN, np.ones((201, 1), np.uint8)).ravel()
+            signal.reshape(-1, 1), cv2.MORPH_OPEN, np.ones((win, 1), np.uint8)).ravel()
     return rf, signal
 
 
