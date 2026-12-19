@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rich.console import Console
 
-APP_NAME, VERSION = "SmartTLC Analyzer", "0.4.2"
+APP_NAME, VERSION = "SmartTLC Analyzer", "0.4.3"
 
 
 PROJECT_EXT = ".tlcproj"

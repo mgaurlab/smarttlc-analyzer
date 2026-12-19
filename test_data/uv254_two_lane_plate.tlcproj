@@ -41,8 +41,8 @@
   ],
   "densito_channel": "green",
   "rf_window": [
-    -0.0,
-    0.94
+    0.349,
+    1.289
   ],
   "spot_sens": 6,
   "lanes": [

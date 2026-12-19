@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pyqtgraph as pg
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..lanes import UNITS, applied_mass, lane_profile, line_y
 from .base import StagePanel
@@ -33,27 +33,25 @@ class LanesPanel(StagePanel):
                 button.clicked.connect(lambda _=False, f=slot: f())
                 buttons.addWidget(button)
             layout.addLayout(buttons)
-        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table = QtWidgets.QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["Name", "Role", "Amount", "Unit", "µL", "µg"])
+            ["Name", "Role", "Amount", "Unit", "µL", "µg", "Plot"])
         self.table.horizontalHeader().setSectionResizeMode(
             QtWidgets.QHeaderView.ResizeToContents)
         self.table.setMinimumHeight(220)
         self.table.itemChanged.connect(self.edited)
-        self.table.itemSelectionChanged.connect(self.timer.start)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
         layout.addWidget(self.table)
         form = QtWidgets.QFormLayout()
         self.channel = QtWidgets.QComboBox()
         self.channel.addItems(["green", "gray", "red", "blue"])
-        self.overlay = QtWidgets.QCheckBox("Overlay all lanes")
         self.baseline = QtWidgets.QCheckBox("Baseline preview")
         form.addRow("Densitogram channel", self.channel)
-        form.addRow(self.overlay)
+        form.addRow(QtWidgets.QLabel("Tick Plot in the table to overlay more lanes."))
         form.addRow(self.baseline)
         layout.addLayout(form)
         self.body.insertLayout(1, layout)
         self.channel.currentTextChanged.connect(self.set_channel)
-        self.overlay.toggled.connect(self.plot)
         self.baseline.toggled.connect(self.plot)
 
     @property
@@ -151,6 +149,10 @@ class LanesPanel(StagePanel):
     def edited(self, item):
         row, column = item.row(), item.column()
         lane, text = self.lanes[row], item.text().strip()
+        if column == 6:
+            lane["plot"] = item.checkState() == QtCore.Qt.Checked
+            self.changed()
+            return
         if column == 0:
             lane["name"] = text or lane["name"]
         else:
@@ -179,6 +181,10 @@ class LanesPanel(StagePanel):
                 self.table.setItem(row, column, item)
             self.combo(row, 1, ["control", "test"], "role")
             self.combo(row, 3, UNITS, "unit")
+            check = QtWidgets.QTableWidgetItem()
+            check.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
+            check.setCheckState(QtCore.Qt.Checked if lane.get("plot") else QtCore.Qt.Unchecked)
+            self.table.setItem(row, 6, check)
         if self.lanes:
             self.table.selectRow(min(max(select, 0), len(self.lanes) - 1))
         self.table.blockSignals(False)
@@ -206,15 +212,22 @@ class LanesPanel(StagePanel):
             end.sigPositionChanged.connect(update)
         update()
 
-    def draw_lane(self, row: int, lane: dict):
-        """Ends tilt and lengthen, centre moves, side diamond sets the width."""
-        outline = self.add_item(pg.PlotCurveItem(pen=pg.mkPen("#ffd166", width=1)))
-        label = self.add_item(pg.TextItem(lane["name"], color="#ffd166",
-                                          anchor=(0.5, 1)))
-        top, bottom, centre, side = (
-            self.add_item(pg.TargetItem((0, 0), size=size, symbol=symbol,
-                                        pen="#ffd166"))
-            for size, symbol in ((11, "o"), (11, "o"), (13, "crosshair"), (10, "d")))
+    def draw_lane(self, row: int, lane: dict, selected: bool):
+        """Selected lane: thick outline, tint and handles. Others: a dim outline."""
+        colour = "#ffd166" if selected else "#8f7f55"
+        outline = self.add_item(pg.PlotCurveItem(
+            pen=pg.mkPen(colour, width=3 if selected else 1)))
+        label = self.add_item(pg.TextItem(
+            lane["name"], color="#ffffff" if selected else colour, anchor=(0.5, 1)))
+        fill = top = bottom = centre = side = None
+        if selected:
+            fill = QtWidgets.QGraphicsPolygonItem()
+            fill.setBrush(pg.mkBrush(255, 209, 102, 45))
+            fill.setPen(QtGui.QPen(QtCore.Qt.NoPen))
+            self.add_item(fill)
+            top, bottom, centre, side = (
+                self.add_item(pg.TargetItem((0, 0), size=size, symbol=symbol, pen=colour))
+                for size, symbol in ((11, "o"), (11, "o"), (13, "crosshair"), (10, "d")))
 
         def place(item, x, y):
             item.blockSignals(True)
@@ -223,13 +236,16 @@ class LanesPanel(StagePanel):
 
         def redraw():
             (tx, ty), (bx, by), half = lane["top"], lane["bottom"], lane["width"] / 2
-            outline.setData([tx - half, tx + half, bx + half, bx - half, tx - half],
-                            [ty, ty, by, by, ty])
-            place(top, tx, ty)
-            place(bottom, bx, by)
-            place(centre, (tx + bx) / 2, (ty + by) / 2)
-            place(side, (tx + bx) / 2 + half, (ty + by) / 2)
+            corners = [(tx - half, ty), (tx + half, ty), (bx + half, by), (bx - half, by)]
+            ring = corners + corners[:1]
+            outline.setData([c[0] for c in ring], [c[1] for c in ring])
             label.setPos(tx, ty)
+            if selected:
+                fill.setPolygon(QtGui.QPolygonF([QtCore.QPointF(*c) for c in corners]))
+                place(top, tx, ty)
+                place(bottom, bx, by)
+                place(centre, (tx + bx) / 2, (ty + by) / 2)
+                place(side, (tx + bx) / 2 + half, (ty + by) / 2)
 
         def apply(**values):
             lane.update(values)
@@ -252,12 +268,37 @@ class LanesPanel(StagePanel):
             middle = (lane["top"][0] + lane["bottom"][0]) / 2
             apply(width=max(2 * abs(side.pos().x() - middle), 6))
 
-        for item, slot in ((top, move_top), (bottom, move_bottom),
-                           (centre, move_lane), (side, resize)):
-            item.sigPositionChanged.connect(slot)
-            item.sigPositionChangeFinished.connect(
-                lambda *_: self.table.selectRow(row))
+        if selected:
+            for item, slot in ((top, move_top), (bottom, move_bottom),
+                               (centre, move_lane), (side, resize)):
+                item.sigPositionChanged.connect(slot)
         redraw()
+
+    def draw_overlays(self):
+        """Lines and lanes on the plate; only the selected lane has handles."""
+        for item in self.items:
+            self.window.canvas.view.removeItem(item)
+        self.items = []
+        w, current = self.window, self.table.currentRow()
+        badge = w.canvas.lane_badge
+        ready = w.color is not None and not w.image_panel.markers
+        if ready and 0 <= current < len(self.lanes):
+            badge.setText(f"Selected lane: {self.lanes[current]['name']}")
+            badge.adjustSize()
+            badge.show()
+        else:
+            badge.hide()
+        if not ready:
+            return
+        if w.project.origin and w.project.front:
+            self.draw_line("origin", "#4cc9f0")
+            self.draw_line("front", "#f72585")
+        for row, lane in enumerate(self.lanes):
+            self.draw_lane(row, lane, row == current)
+
+    def selection_changed(self):
+        QtCore.QTimer.singleShot(0, self.draw_overlays)
+        self.timer.start()
 
     def refresh(self, select: int | None = None):
         """Rebuild overlays and table from the project."""
@@ -273,12 +314,7 @@ class LanesPanel(StagePanel):
         self.channel.setCurrentText(self.window.project.densito_channel)
         self.channel.blockSignals(False)
         self.fill_table(self.table.currentRow() if select is None else select)
-        if self.window.color is not None and not self.window.image_panel.markers:
-            if self.window.project.origin and self.window.project.front:
-                self.draw_line("origin", "#4cc9f0")
-                self.draw_line("front", "#f72585")
-            for row, lane in enumerate(self.lanes):
-                self.draw_lane(row, lane)
+        self.draw_overlays()
         self.plot()
 
     def plot(self, *_):
@@ -294,11 +330,12 @@ class LanesPanel(StagePanel):
             return
         current = self.table.currentRow()
         for row, lane in enumerate(self.lanes):
-            if not (self.overlay.isChecked() or row == current):
+            if not (lane.get("plot") or row == current):
                 continue
             result = lane_profile(self.window.color, lane, p.origin, p.front,
                                   p.densito_channel, p.polarity,
                                   self.baseline.isChecked())
             if result:
-                chart.plot(*result, pen=pg.intColor(row, 8), name=lane["name"])
+                chart.plot(*result, name=lane["name"], pen=pg.mkPen(
+                    pg.intColor(row, 8), width=3 if row == current else 1))
         chart.enableAutoRange(axis="y")

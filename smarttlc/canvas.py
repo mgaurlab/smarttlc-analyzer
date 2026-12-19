@@ -23,6 +23,11 @@ class PlateCanvas(pg.GraphicsLayoutWidget):
         self.badge.setStyleSheet("background:#ffd166; color:#151326; padding:3px 8px")
         self.badge.move(8, 8)
         self.badge.hide()
+        self.lane_badge = QtWidgets.QLabel(self)
+        self.lane_badge.setStyleSheet(
+            "background:#151326; color:#ffffff; border:1px solid #ffd166; padding:3px 8px")
+        self.lane_badge.move(8, 44)
+        self.lane_badge.hide()
         self.scene().sigMouseMoved.connect(self._report)
 
     def show_image(self, pixels: np.ndarray, auto_range: bool = False) -> None:
