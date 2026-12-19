@@ -34,10 +34,10 @@ area and RGB. Everything is saved in a `.tlcproj` file.
 - [x] Phase 2: crop, perspective and illumination correction
 - [x] Phase 3: origin, solvent front and lanes
 - [x] Phase 4: spot detection, bounds, area and RGB
-- [ ] Phase 4b: background themes and export of images, graphs and tables
-- [ ] Phase 5: Rf matching, calibration and quantification
-- [ ] Phase 6: CSV, Excel and PDF reports
-- [ ] Phase 7: packaging and validation
+- [x] Phase 4b: background themes and export of images, graphs and tables
+- [x] Phase 5: Rf matching, calibration and quantification
+- [x] Phase 6: CSV, Excel and PDF reports
+- [x] Phase 7: packaging and validation
 
 ## License
 
